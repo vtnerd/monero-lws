@@ -41,7 +41,7 @@ LWS_CASE("lws::account serialization")
   lws::db::account db_account{
     lws::db::account_id(44),
     lws::db::account_time(500000),
-    lws::db::account_address{
+    lws::db::account_pubs{
       keys.m_account_address.m_view_public_key,
       keys.m_account_address.m_spend_public_key
     },
@@ -64,7 +64,7 @@ LWS_CASE("lws::account serialization")
   };
   const std::vector<crypto::public_key> pubs{crypto::rand<crypto::public_key>()};
 
-  lws::account account{db_account, spendable, pubs};
+  lws::account account{db_account, spendable, {}, pubs};
   EXPECT(account);
 
   const lws::db::transaction_link link{
@@ -94,13 +94,14 @@ LWS_CASE("lws::account serialization")
       std::uint64_t(4670),
       tx_prefix,
       pub,
-      ringct,
+      {.ringct_blind = ringct},
       {0, 0, 0, 0, 0, 0, 0},
       lws::db::pack(extra, sizeof(crypto::hash)),
       payment_id_,
       std::uint64_t(33444),
-      lws::db::address_index{lws::db::major_index(2), lws::db::minor_index(66)}
-    }
+      lws::db::address_index{lws::db::major_index(2), lws::db::minor_index(66)},
+    },
+    std::nullopt
   );
   account.add_spend(
     lws::db::spend{
@@ -119,8 +120,8 @@ LWS_CASE("lws::account serialization")
 
   const std::string account_address = account.address();
   EXPECT(account.id() == db_account.id);
-  EXPECT(account.view_public() == db_account.address.view_public);
-  EXPECT(account.spend_public() == db_account.address.spend_public);
+  EXPECT(account.view_public() == db_account.pubs.view_public);
+  EXPECT(account.spend_public() == db_account.pubs.flex_public);
   EXPECT(account.view_key() == keys.m_view_secret_key);
   EXPECT(account.scan_height() == db_account.scan_height);
   {
@@ -141,7 +142,7 @@ LWS_CASE("lws::account serialization")
   EXPECT(account.outputs()[0].unlock_time == 4670);
   EXPECT(account.outputs()[0].tx_prefix_hash == tx_prefix);
   EXPECT(account.outputs()[0].pub == pub);
-  EXPECT(account.outputs()[0].ringct_mask == ringct);
+  EXPECT(account.outputs()[0].binding.ringct_blind == ringct);
   {
     const auto unpacked = lws::db::unpack(account.outputs()[0].extra);
     EXPECT(unpacked.first == extra);
@@ -175,8 +176,8 @@ LWS_CASE("lws::account serialization")
   EXPECT(copy);
   EXPECT(copy.address() == account_address);
   EXPECT(copy.id() == db_account.id);
-  EXPECT(copy.view_public() == db_account.address.view_public);
-  EXPECT(copy.spend_public() == db_account.address.spend_public);
+  EXPECT(copy.view_public() == db_account.pubs.view_public);
+  EXPECT(copy.spend_public() == db_account.pubs.flex_public);
   EXPECT(copy.view_key() == keys.m_view_secret_key);
   EXPECT(copy.scan_height() == db_account.scan_height);
   {
@@ -197,7 +198,7 @@ LWS_CASE("lws::account serialization")
   EXPECT(copy.outputs()[0].unlock_time == 4670);
   EXPECT(copy.outputs()[0].tx_prefix_hash == tx_prefix);
   EXPECT(copy.outputs()[0].pub == pub);
-  EXPECT(copy.outputs()[0].ringct_mask == ringct);
+  EXPECT(copy.outputs()[0].binding.ringct_blind == ringct);
   {
     const auto unpacked = lws::db::unpack(copy.outputs()[0].extra);
     EXPECT(unpacked.first == extra);

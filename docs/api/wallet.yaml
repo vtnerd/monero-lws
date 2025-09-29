@@ -815,6 +815,13 @@ components:
       maxLength: 16
       pattern: "^[0-9A-Fa-f]{16}$"
       example: "6d26cac5c9d74f4e"
+    binary16:
+      type: string
+      description: "16-bytes binary data has hex"
+      minLength: 32
+      maxLength: 32
+      pattern: "^[0-9-A-Fa-f]{32}$"
+      example: "ee171270296bbc26d5be4455b6313e1a"
     binary32:
       type: string
       description: "32-bytes binary data as hex"
@@ -1007,7 +1014,9 @@ components:
           allOf:
             - $ref: '#/components/schemas/uint64-string'
         rct:
-          $ref: '#/components/schemas/ringct-packed'
+          description: "Deprecated when carrot transaction"
+          allOf:
+            - $ref: '#/components/schemas/ringct-packed'
         tx_hash:
           #description: "Bytes of tx hash"
           $ref: '#/components/schemas/binary32'
@@ -1034,6 +1043,28 @@ components:
             - $ref: '#/components/schemas/uint64'
         recipient:
           $ref: '#/components/schemas/address_meta'
+        janus:
+          description: Unencrypted janus anchor (only when carrot transaction)
+          allOf:
+            - $ref: '#/components/schemas/binary16'
+        height:
+          description: Block height of output (only when carrot coinbase transaction)
+          allOf:
+            - $ref: '#/components/schemas/uint64'
+        first_key_image:
+          description: First key-image of a transaction (only when carrot non-coinbase transaction)
+          allOf:
+            - $ref: '#/components/schemas/binary32'
+        payment_id:
+          description: Unencrypted payment-id (only when carrot non-coinbase transaction)
+          allOf:
+            - $ref: '#/components/schemas/binary8'
+        change:
+          description: True if designated as change output
+          type: boolean
+        unified:
+          description: True if `global_index` field refers to a unified output value
+          type: boolean
       required:
         - tx_id
         - amount
@@ -1070,9 +1101,21 @@ components:
           allOf:
             - $ref: '#/components/schemas/binary32'
         rct:
-          $ref: '#/components/schemas/ringct-packed'
+          description: "Deprecated when carrot transaction (see `blinding`)"
+          allOf:
+            - $ref: '#/components/schemas/ringct-packed'
         recipient:
           $ref: '#/components/schemas/address_meta'
+        janus:
+          description: Unencrypted janus anchor (only when carrot transaction)
+          allOf:
+            - $ref: '#/components/schemas/binary16'
+        change:
+          description: True if designated as change output
+          type: boolean
+        unified:
+          description: True if `global_index` field refers to a unified output value
+          type: boolean
       required:
         - amount
         - public_key
@@ -1240,6 +1283,10 @@ components:
         mixin:
           #description: "Mixin of the receive"
           $ref: '#/components/schemas/uint32'
+        first_key_image:
+          description: First key-image of a transaction (only when carrot non-coinbase transaction)
+          allOf:
+            - $ref: '#/components/schemas/binary32'
       required:
         - id
         - hash

@@ -137,7 +137,7 @@ namespace lws
           found.push_back({spend.link.tx_hash});
         found.back().spends.push_back(std::move(spend));
       },
-      [&found](account&, db::output&& output, db::storage_reader*)
+      [&found](account&, db::output&& output, const std::optional<account::carrot_binding>&, db::storage_reader*)
       {
         if (found.empty() || found.back().hash != output.link.tx_hash)
           found.push_back({output.link.tx_hash});
@@ -161,7 +161,8 @@ namespace lws
           boost::numeric_cast<std::uint64_t>(std::chrono::system_clock::to_time_t(pair.second->timestamp)),
           std::addressof(pair.first),
           pair.second->tx,
-          fake_outs
+          fake_outs,
+          false
         );
       if (found.empty() || found.back().hash != pair.first)
         skipped.push_back(pair.first);

@@ -31,11 +31,13 @@
 #include <boost/range/adaptor/transformed.hpp>
 #include <ctime>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_set>
 
 #include "config.h"
+#include "db/carrot.h"
 #include "db/storage.h"
 #include "db/string.h"
 #include "error.h"
@@ -44,10 +46,12 @@
 #include "time_helper.h"       // monero/contrib/epee/include
 #include "ringct/rctOps.h"     // monero/src
 #include "rpc/feed.h"
+#include "rpc/message_data_structs.h" // monero/src
 #include "span.h"              // monero/contrib/epee/include
 #include "util/random_outputs.h"
 #include "version.h"           // monero/src
 #include "wire.h"
+#include "wire/adapted/carrot.h"
 #include "wire/adapted/crypto.h"
 #include "wire/error.h"
 #include "wire/json.h"
@@ -56,6 +60,7 @@
 #include "wire/vector.h"
 #include "wire/wrapper/array.h"
 #include "wire/wrapper/defaulted.h"
+#include "wire/wrapper/variant.h"
 #include "wire/wrappers_impl.h"
 
 namespace
@@ -93,6 +98,31 @@ namespace wire
   {};
 }
 
+namespace fcmp_pp
+{
+  WIRE_AS_INTEGER(OutputPairType);
+
+  static void write_bytes(wire::json_writer& dest, const UnifiedOutputs& self)
+  {
+    wire::object(dest,
+      WIRE_FIELD(unified_ids),
+      WIRE_FIELD(output_types),
+      WIRE_FIELD(output_pubkeys),
+      WIRE_FIELD(commitments)
+    );
+  }
+ 
+  static void write_bytes(wire::json_writer& dest, const CompressedChunk& self)
+  {
+    wire::object(dest, WIRE_FIELD(elems));
+  }
+
+  static void write_bytes(wire::json_writer& dest, const CompressedPath& self)
+  {
+    wire::object(dest, WIRE_FIELD(leaves), WIRE_FIELD(layer_chunks));
+  } 
+} // fcmp_pp
+
 namespace
 {
   void write_bytes(wire::json_writer& dest, const iso_timestamp self)
@@ -116,7 +146,7 @@ namespace
   bool expand_rct(rct_bytes& rct, const lws::db::output& src, const crypto::secret_key& user_key)
   {
     const auto flags = unpack(src.extra).first;
-    if (!(flags & lws::db::ringct_output))
+    if (!(flags & lws::db::ringct_output) || src.is_carrot())
       return false;
 
     if (!(flags & lws::db::coinbase_output))
@@ -126,12 +156,12 @@ namespace
         MONERO_THROW(lws::error::crypto_failure, "generate_key_derivation failed");
 
       crypto::secret_key scalar;
-      rct::ecdhTuple encrypted{src.ringct_mask, rct::d2h(src.spend_meta.amount)};
+      rct::ecdhTuple encrypted{src.binding.ringct_blind, rct::d2h(src.spend_meta.amount)};
 
       crypto::derivation_to_scalar(derived, src.spend_meta.index, scalar);
       rct::ecdhEncode(encrypted, rct::sk2rct(scalar), false);
 
-      rct.commitment = rct::commit(src.spend_meta.amount, src.ringct_mask);
+      rct.commitment = rct::commit(src.spend_meta.amount, src.binding.ringct_blind);
       rct.mask = encrypted.mask;
       rct.amount = encrypted.amount;
     }
@@ -143,16 +173,25 @@ namespace
 
   void write_bytes(wire::json_writer& dest, const expand_outputs self)
   {
-    /*! \TODO Sending the public key for the output isn't necessary, as it can be
-      re-computed from the other parts. Same with the rct commitment and rct
-      amount. Consider dropping these from the API after client upgrades. Not
-      storing them in the DB saves 96-bytes per received out. */
-
     rct_bytes rct{};
+    bool change = false;
     rct_bytes const* optional_rct = nullptr;
-    if (expand_rct(rct, self.data.first, self.user_key))
+    crypto::hash8 const* payment_id = nullptr;
+    carrot::encrypted_janus_anchor_t const* anchor = nullptr;
+    crypto::key_image const* first = nullptr;
+    if (self.data.first.is_carrot())
+    {
+      const auto extra = unpack(self.data.first.extra);
+      anchor = std::addressof(self.data.first.anchor);
+      change = extra.first & lws::db::change_output;
+      if (!(extra.first & lws::db::coinbase_output))
+        first = std::addressof(self.data.first.binding.first_image);
+      if (extra.second == sizeof(crypto::hash8))
+        payment_id = std::addressof(self.data.first.payment_id.short_);
+    }
+    else if (expand_rct(rct, self.data.first, self.user_key))
       optional_rct = std::addressof(rct);
-
+    
     wire::object(dest,
       wire::field("amount", lws::rpc::safe_uint64(self.data.first.spend_meta.amount)),
       wire::field("public_key", self.data.first.pub),
@@ -166,17 +205,29 @@ namespace
       wire::field("height", self.data.first.link.height),
       wire::field("spend_key_images", std::cref(self.data.second)),
       wire::optional_field("rct", optional_rct),
-      wire::field("recipient", std::cref(self.data.first.recipient))
+      wire::field("recipient", std::cref(self.data.first.recipient)),
+      wire::optional_field("unified", wire::defaulted(self.data.first.spend_meta.id.is_unified(), false)),
+      wire::optional_field("first_key_image", first),
+      wire::optional_field("anchor_enc", anchor),
+      wire::optional_field("payment_id", payment_id),
+      wire::optional_field("change", wire::defaulted(change, false))
     );
   }
 
   void write_bytes(wire::json_writer& dest, const expand_receive self)
   {
     rct_bytes rct{};
+    bool change = false;
     rct_bytes const* optional_rct = nullptr;
-    if (expand_rct(rct, self.data, self.user_key))
+    carrot::encrypted_janus_anchor_t const* anchor = nullptr;
+    if (self.data.is_carrot())
+    {
+      change = unpack(self.data.extra).first & lws::db::change_output;
+      anchor = std::addressof(self.data.anchor);
+    }
+    else if (expand_rct(rct, self.data, self.user_key))
       optional_rct = std::addressof(rct);
-
+    
     wire::object(dest,
       wire::field("amount", lws::rpc::safe_uint64(self.data.spend_meta.amount)),
       wire::field("public_key", self.data.pub),
@@ -184,7 +235,10 @@ namespace
       wire::field("global_index", self.data.spend_meta.id.low),
       wire::field("tx_pub_key", self.data.spend_meta.tx_public),
       wire::optional_field("rct", optional_rct),
-      wire::field("recipient", std::cref(self.data.recipient))
+      wire::field("recipient", std::cref(self.data.recipient)),
+      wire::optional_field("unified", wire::defaulted(self.data.spend_meta.id.is_unified(), false)),
+      wire::optional_field("change", wire::defaulted(change, false)),
+      wire::optional_field("anchor_enc", anchor)
     );
   }
 
@@ -307,10 +361,19 @@ namespace lws
       else
         payment_id_bytes = epee::as_byte_span(self.received.payment_id.long_);
     }
-
+ 
+    bool change = false;
     rct::key const* optional_rct = nullptr;
-    if (extra.first & lws::db::ringct_output)
-      optional_rct = std::addressof(self.received.ringct_mask);
+    crypto::key_image const* first = nullptr;
+    ::carrot::encrypted_janus_anchor_t const* anchor = nullptr;
+    if (self.received.is_carrot())
+    {
+      change = extra.first & lws::db::change_output;
+      anchor = std::addressof(self.received.anchor);
+      first = std::addressof(self.received.binding.first_image); // mempool never coinbase
+    }
+    else if (extra.first & lws::db::ringct_output)
+      optional_rct = std::addressof(self.received.binding.ringct_blind);
 
     wire::object(dest,
       wire::field("hash", std::cref(self.received.link.tx_hash)),
@@ -318,13 +381,16 @@ namespace lws
       wire::field("fee", self.received.fee),
       wire::field("unlock_time", self.received.unlock_time),
       wire::optional_field("payment_id", payment_id),
-      wire::field("mixin", self.received.spend_meta.mixin_count),
+      wire::field("mixin", self.received.spend_meta.rpc_mixin()),
       wire::field("amount", self.received.spend_meta.amount),
       wire::field("public_key", std::cref(self.received.pub)),
       wire::field("tx_pub_key", std::cref(self.received.spend_meta.tx_public)),
       wire::field("index", self.received.spend_meta.index),
-      wire::optional_field("recipient", wire::defaulted(std::cref(self.received.recipient), db::address_index{})),
-      wire::optional_field("rct", optional_rct)
+      wire::optional_field("recipient", wire::defaulted(std::cref(self.received.recipient), db::address_index::primary())),
+      wire::optional_field("rct", optional_rct),
+      wire::optional_field("first_key_image", first),
+      wire::optional_field("anchor_enc", anchor),
+      wire::optional_field("change", wire::defaulted(change, false))
     );
   }
 
@@ -344,13 +410,13 @@ namespace lws
     };
     constexpr const sync_transform_ sync_transform{};
 
-    struct legacy_temp { db::output_id id; };
-    struct composite_temp { db::output_id id; };
+    struct legacy_id { db::output_id id; };
+    struct composite_id { db::output_id id; };
 
-    bool operator!=(const composite_temp& left, const composite_temp& right) noexcept
+    bool operator!=(const composite_id& left, const composite_id& right) noexcept
     { return left.id != right.id; }
- 
-    void write_bytes(wire::writer& dest, const legacy_temp& self)
+
+    void write_bytes(wire::writer& dest, const legacy_id& self)
     {
       wire::object(dest,
         wire::field("amount", self.id.high),
@@ -358,20 +424,37 @@ namespace lws
       );
     }
 
-    void write_bytes(wire::writer& dest, const composite_temp& self)
+    void write_bytes(wire::writer& dest, const composite_id& self)
     {
-      wire::object(dest, wire::field("legacy", legacy_temp{self.id}));
+      std::optional<legacy_id> legacy;
+      std::uint64_t const* unified = nullptr;
+      if (self.id.is_unified())
+        unified = std::addressof(self.id.low);
+      else
+        legacy.emplace(legacy_id{self.id});
+
+      wire::object(dest,
+        wire::optional_field("legacy", legacy),
+        wire::optional_field("unified", unified)
+      );
     }
 
     void write_bytes(wire::writer& dest, sync_wrapper<db::output> self)
     {
       rct::key rct{};
+      bool change = false;
       rct::key const* optional_rct = nullptr;
+      ::carrot::encrypted_janus_anchor_t const* anchor = nullptr;
       const auto flags = unpack(self.data.extra).first;
-      if (flags & lws::db::ringct_output)
+      if (self.data.is_carrot())
+      {
+        change = flags & db::change_output;
+        anchor = std::addressof(self.data.anchor);
+      }
+      else if (flags & lws::db::ringct_output)
       {
         if (!(flags & lws::db::coinbase_output))
-          rct = self.data.ringct_mask;
+          rct = self.data.binding.ringct_blind;
         else
           rct = rct::identity();
 
@@ -382,17 +465,19 @@ namespace lws
         wire::field("amount", self.data.spend_meta.amount),
         wire::field("public_key", std::cref(self.data.pub)),
         wire::field("index", self.data.spend_meta.index),
-        wire::optional_field("id", wire::defaulted(composite_temp{self.data.spend_meta.id}, composite_temp{db::output_id::txpool()})),
+        wire::optional_field("id", wire::defaulted(composite_id{self.data.spend_meta.id}, composite_id{db::output_id::txpool()})),
         wire::field("tx_pub_key", std::cref(self.data.spend_meta.tx_public)),
         wire::optional_field("rct", optional_rct),
-        wire::optional_field("recipient", wire::defaulted(std::cref(self.data.recipient), db::address_index{}))
+        wire::optional_field("recipient", wire::defaulted(std::cref(self.data.recipient), db::address_index{})),
+        wire::optional_field("anchor_enc", anchor),
+        wire::optional_field("change", wire::defaulted(change, false))
       );
     }
 
     void write_bytes(wire::writer& dest, sync_wrapper<rpc::transaction_spend> self)
     {
       wire::object(dest,
-        wire::field("id", composite_temp{self.data.possible_spend.source}),
+        wire::optional_field("id", wire::defaulted(composite_id{self.data.possible_spend.source}, composite_id{db::output_id::unknown_spend()})),
         wire::field("key_image", std::cref(self.data.possible_spend.image))
       );
     }
@@ -415,6 +500,11 @@ namespace lws
 
       const bool is_coinbase = (extra.first & db::coinbase_output);
       const bool txpool = self.data.info.link.height == db::block_id::txpool;
+
+      crypto::key_image const* first = nullptr;
+      if (self.data.info.is_carrot() && !is_coinbase)
+        first = std::addressof(self.data.info.binding.first_image);
+
       wire::object(dest,
         wire::field("hash", std::cref(self.data.info.link.tx_hash)),
         wire::field("prefix_hash", std::cref(self.data.info.tx_prefix_hash)),
@@ -425,7 +515,8 @@ namespace lws
         wire::optional_field("payment_id", payment_id),
         wire::optional_field("coinbase", wire::defaulted(is_coinbase, false)),
         wire::optional_field("mempool", wire::defaulted(txpool, false)),
-        wire::field("mixin", self.data.info.spend_meta.mixin_count),
+        wire::field("mixin", self.data.info.spend_meta.rpc_mixin()),
+        wire::optional_field("first_key_image", first),
         wire::optional_field("spends", wire::array(boost::adaptors::transform(self.data.spends, sync_transform))),
         wire::optional_field("receives", wire::array(boost::adaptors::transform(self.data.receives, sync_transform)))
       );
@@ -497,7 +588,7 @@ namespace lws
       wire::field("key_image", std::cref(self.possible_spend.image)),
       wire::field("tx_pub_key", std::cref(self.meta.tx_public)),
       wire::field("out_index", self.meta.index),
-      wire::field("mixin", self.possible_spend.mixin_count),
+      wire::field("mixin", self.meta.rpc_mixin()),
       wire::field("sender", std::cref(self.possible_spend.sender))
     );
   }
@@ -548,6 +639,10 @@ namespace lws
       const bool mempool = height == db::block_id::txpool;
       const iso_timestamp timestamp{self.value().info.timestamp};
 
+      crypto::key_image const* first = nullptr;
+      if (self.value().info.is_carrot() && !is_coinbase)
+        first = std::addressof(self.value().info.binding.first_image);
+
       // Mempool outputs are always in `receives`, so only the key enables this field
       static const std::vector<db::output> no_receives{};
       const auto& receives = self.user_key ? self.value().receives : no_receives;
@@ -568,7 +663,8 @@ namespace lws
         wire::optional_field("payment_id", payment_id),
         wire::field("coinbase", is_coinbase),
         wire::field("mempool", mempool),
-        wire::field("mixin", self.value().info.spend_meta.mixin_count),
+        wire::field("mixin", self.value().info.spend_meta.rpc_mixin()),
+        wire::optional_field("first_key_image", first),
         wire::field("recipient", self.value().info.recipient),
         wire::field("spent_outputs", std::cref(self.value().spends)),
         wire::optional_field("receives", wire::array(boost::adaptors::transform(receives, expand)))
@@ -638,16 +734,26 @@ namespace lws
 
       const bool has_pool = (user && reader && pool);
       std::uint64_t total = 0;
+      crypto::secret_key balance_key{};
+      db::account_address user_address{};
+      std::unique_ptr<carrot::balance_secrets> balance_secrets;
       std::vector<rpc::get_transaction> out{};
       std::vector<db::output::spend_meta_> metas{};
       std::vector<std::pair<db::output_id, db::address_index>> receives{};
+      std::vector<std::tuple<crypto::key_image, std::uint64_t, db::address_index>> balance{};
       std::unordered_set<crypto::hash> txes_processed{};
 
       out.reserve(reserve);
       metas.reserve(reserve);
-      if (has_pool)
+      if (user && pool)
       {
-        receives.reserve(reserve);
+        balance_secrets = user->get_balance_secrets();
+        user_address = db::account_address{user->pubs, balance_secrets.get()};
+        std::memcpy(&unwrap(unwrap(balance_key)), &user->key, sizeof(balance_key));
+        if (balance_secrets)
+          balance.reserve(reserve);
+        else
+          receives.reserve(reserve);
         txes_processed.reserve(reserve);
       }
 
@@ -689,7 +795,20 @@ namespace lws
           {
             auto id = output.template get_value<MONERO_FIELD(db::output, spend_meta.id)>();
             auto subaddr = output.template get_value<MONERO_FIELD(db::output, recipient)>();
-            receives.emplace_back(std::move(id), std::move(subaddr));
+
+            if (balance_secrets)
+            {
+              const auto source = *output;
+              const auto ctx = carrot::full_context::generate(source, user_address,balance_key, balance_secrets.get());
+              if (ctx)
+              {
+                auto image = get_image(source, ctx->binding, user_address, balance_key, *balance_secrets);
+                if (image)
+                  balance.emplace_back(std::move(*image), std::move(id.low), std::move(subaddr));
+              }
+            }
+            else
+              receives.emplace_back(std::move(id), std::move(subaddr));
           }
 
           if (all_outputs)
@@ -713,13 +832,19 @@ namespace lws
           LWS_VERIFY(!spend.is_end());
 
           const db::output_id source_id = spend.template get_value<MONERO_FIELD(db::spend, source)>();
-          const auto meta = rpc::get_address_txs_response::find_metadata(metas, source_id);
-          LWS_VERIFY(skip_spend_meta || (meta != metas.end() && meta->id == source_id));
+          auto meta = db::output::spend_meta_::unknown();
+          if (source_id != db::output_id::unknown_spend())
+          {
+            const auto spend_meta = rpc::get_address_txs_response::find_metadata(metas, source_id);
+            LWS_VERIFY(skip_spend_meta || (spend_meta != metas.end() && spend_meta->id == source_id));
+            if (spend_meta != metas.end())
+              meta = *spend_meta;
+          }
 
           if (out.empty() || out.back().info.link.tx_hash != next_spend.tx_hash)
           {
             out.push_back({});
-            out.back().spends.push_back({skip_spend_meta ? meta_type{} : *meta, *spend});
+            out.back().spends.push_back({skip_spend_meta ? meta_type{} : meta, *spend});
             out.back().info.link.height = out.back().spends.back().possible_spend.link.height;
             out.back().info.link.tx_hash = out.back().spends.back().possible_spend.link.tx_hash;
             out.back().info.spend_meta.mixin_count =
@@ -730,10 +855,10 @@ namespace lws
               txes_processed.emplace(out.back().info.link.tx_hash);
           }
           else
-            out.back().spends.push_back({skip_spend_meta ? meta_type{} : *meta, *spend});
+            out.back().spends.push_back({skip_spend_meta ? meta_type{} : meta, *spend});
 
           if (!skip_spend_meta)
-            out.back().spent += meta->amount;
+            out.back().spent += meta.amount;
 
           ++spend;
           if (!spend.is_end())
@@ -745,7 +870,7 @@ namespace lws
       {
         // Add mempool transactions. Order is not important, since
         // mempool txs cannot depend on each other.
-        lws::account full_user{*user, std::move(receives), {}};
+        lws::account full_user{*user, std::move(receives), std::move(balance), {}};
         const auto pool_txs = pool->scan_account(full_user, *reader);
         for (const auto& row: pool_txs)
         {
@@ -892,6 +1017,73 @@ namespace lws
     wire::object(dest, WIRE_FIELD(all_subaddrs));
   }
 
+  namespace rpc
+  {
+    namespace
+    {
+      template<typename F, typename T>
+      void map_legacy(F& format, T& self)
+      {
+        wire::object(format, WIRE_FIELD(amount), WIRE_FIELD(index));
+      }
+    }
+
+    static void read_bytes(wire::json_reader& source, legacy_id& self)
+    {
+      map_legacy(source, self);
+    }
+
+    static void write_bytes(wire::json_writer& dest, const legacy_id& self)
+    {
+      map_legacy(dest, self);
+    }
+
+    namespace
+    {
+      template<typename F, typename T>
+      void map_unified(F& format, T& self)
+      {
+        auto id = wire::variant(std::ref(self));
+        wire::object(format,
+          WIRE_OPTION("legacy", rpc::legacy_id, id),
+          WIRE_OPTION("unified", std::uint64_t, id)
+        ); 
+      }
+    }
+
+    static void read_bytes(wire::json_reader& source, unified_id& self)
+    {
+      map_unified(source, self);
+    }
+
+    static void write_bytes(wire::json_writer& dest, const unified_id& self)
+    {
+      map_unified(dest, self);
+    }
+
+    static void write_bytes(wire::json_writer& dest, const path_response& self)
+    {
+      wire::object(dest, WIRE_FIELD(output_id), WIRE_FIELD(leaf_idx), WIRE_FIELD(path));
+    }
+  } // rpc
+
+  void rpc::read_bytes(wire::json_reader& source, get_tree_paths_request& self)
+  {
+    using max_outputs = wire::max_element_count<21845>;
+    wire::object(source, WIRE_FIELD_ARRAY(output_ids, max_outputs));
+  }
+
+  void rpc::write_bytes(wire::json_writer& dest, const get_tree_paths_response& self)
+  {
+    wire::object(dest,
+      WIRE_FIELD(top_block_height),
+      WIRE_FIELD(n_leaf_tuples),
+      WIRE_FIELD(paths),
+      WIRE_FIELD(last_path),
+      WIRE_FIELD(top_block_hash)
+    );
+  }
+
   void rpc::read_bytes(wire::json_reader& source, get_unspent_outs_request& self)
   {
     std::string address;
@@ -977,14 +1169,39 @@ namespace lws
   void rpc::read_bytes(wire::json_reader& source, login_request& self)
   {
     std::string address;
+    std::optional<db::view_key> view_key;
+    std::optional<db::view_key> balance_key;
+    std::optional<crypto::public_key> partial_spend;
     wire::object(source,
       wire::field("address", std::ref(address)),
-      wire::field("view_key", std::ref(unwrap(unwrap(self.creds.key)))),
+      wire::optional_field("view_key", std::ref(view_key)),
+      wire::optional_field("balance_key", std::ref(balance_key)),
+      wire::optional_field("partial_spend", std::ref(partial_spend)),
       WIRE_FIELD_DEFAULTED(lookahead, db::address_index{}),
       WIRE_FIELD(create_account),
       WIRE_FIELD(generated_locally)
     );
+
+    if (unsigned(bool(view_key)) + unsigned(bool(balance_key)) != 1)
+      WIRE_DLOG_THROW(wire::error::schema::fixed_binary, "one of: view_key, balance_key");
+    if (!view_key && unsigned(bool(balance_key)) + unsigned(bool(partial_spend)) != 2)
+      WIRE_DLOG_THROW(wire::error::schema::fixed_binary, "both: balance_key and partial_spend");
+
+    self.balance_key = bool(balance_key);
     convert_address(address, self.creds.address);
+    if (balance_key && partial_spend)
+    {
+      std::memcpy(std::addressof(unwrap(unwrap(self.creds.key))), std::addressof(*balance_key), sizeof(*balance_key));
+
+      const db::account_pubs pubs{self.creds.address.view_public, *partial_spend};
+      const carrot::balance_secrets secrets{pubs, self.creds.key};
+      if (db::account_address{pubs, &secrets}.spend_public != self.creds.address.spend_public)
+        WIRE_DLOG_THROW(wire::error::schema::fixed_binary, "invalid partial spend pubkey");
+
+      self.creds.address.spend_public = *partial_spend;
+    }
+    else if (view_key)
+      std::memcpy(std::addressof(unwrap(unwrap(self.creds.key))), std::addressof(*view_key), sizeof(*view_key)); 
   }
   void rpc::write_bytes(wire::json_writer& dest, const login_response self)
   {
@@ -998,9 +1215,11 @@ namespace lws
   void rpc::read_bytes(wire::json_reader& source, provision_subaddrs_request& self)
   {
     std::string address;
+    std::optional<crypto::ec_scalar> generate_address;
     wire::object(source,
       wire::field("address", std::ref(address)),
       wire::field("view_key", std::ref(unwrap(unwrap(self.creds.key)))),
+      wire::optional_field("generate_address_key", std::ref(generate_address)),
       WIRE_OPTIONAL_FIELD(maj_i),
       WIRE_OPTIONAL_FIELD(min_i),
       WIRE_OPTIONAL_FIELD(n_maj),
@@ -1008,6 +1227,8 @@ namespace lws
       WIRE_OPTIONAL_FIELD(get_all)
     );
     convert_address(address, self.creds.address);
+    if (generate_address)
+      unwrap(unwrap(self.generate_address.emplace())) = *generate_address;
   }
  
   void rpc::read_bytes(wire::json_reader& source, submit_raw_tx_request& self)
@@ -1026,12 +1247,16 @@ namespace lws
   void rpc::read_bytes(wire::json_reader& source, upsert_subaddrs_request& self)
   {
     std::string address;
+    std::optional<crypto::ec_scalar> generate_address;
     wire::object(source,
       wire::field("address", std::ref(address)),
       wire::field("view_key", std::ref(unwrap(unwrap(self.creds.key)))),
+      wire::optional_field("generate_address_key", std::ref(generate_address)),
       WIRE_FIELD_ARRAY(subaddrs, max_subaddrs),
       WIRE_OPTIONAL_FIELD(get_all)
     );
     convert_address(address, self.creds.address);
+    if (generate_address)
+      unwrap(unwrap(self.generate_address.emplace())) = *generate_address;
   }
 } // lws

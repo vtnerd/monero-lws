@@ -25,7 +25,7 @@
       "example": "ee171270296bbc26d5be4455b6313e1a2086a92080e205f77d6f861f8e5fd205"
     },
     "composite_id": {
-      "anyOf": [
+      "oneOf": [
         {"$ref": "#/definitions/legacy_id"},
         {"$ref": "#/definitions/unified_id"}
       ]

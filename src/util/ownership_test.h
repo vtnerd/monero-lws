@@ -70,7 +70,7 @@ namespace lws
   class ownership_test {
   public:
     using spend_action = std::function<void(account&, db::spend&&)>;
-    using output_action = std::function<void(account&, db::output&&, db::storage_reader*)>;
+    using output_action = std::function<void(account&, db::output&&, const std::optional<account::carrot_binding>&, db::storage_reader*)>;
 
     db::storage_reader* get_reader() noexcept
     {
@@ -99,7 +99,8 @@ namespace lws
       std::uint64_t timestamp,
       crypto::hash const* tx_hash,
       const cryptonote::transaction& tx,
-      const std::vector<std::uint64_t>& out_ids
+      const std::vector<std::uint64_t>& out_ids,
+      bool unified
     );
 
     void enable_subaddresses(const db::storage& disk, const std::uint32_t max_subaddresses);
