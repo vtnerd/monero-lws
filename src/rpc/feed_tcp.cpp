@@ -295,11 +295,11 @@ namespace lws { namespace rpc { namespace feed
 
       feed_warning the_warning{};
       const std::error_code error = wire::msgpack::from_bytes(std::move(slice), the_warning);
-      if (!error)
+      if (error)
         return error;
 
       if (sync->warnings != the_warning.counter)
-        return prep_error(error::missed_messages, proto);
+        return {error::missed_messages};
 
       ++sync->warnings;
       if (the_warning.code == status::blockchain_reorg && sync->height != db::block_id::txpool)
@@ -316,7 +316,7 @@ namespace lws { namespace rpc { namespace feed
     if (from_scanner.new_height != db::block_id::txpool)
     { 
       if (sync->height != db::block_id::txpool && sync->height != from_scanner.old_height)
-        return prep_error(error::missed_messages, proto);
+        return {error::missed_messages};
       sync->height = from_scanner.new_height;
 
       if (sync->receives_only && from_scanner.outputs.empty())
