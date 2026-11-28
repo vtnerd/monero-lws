@@ -79,16 +79,17 @@ set(MONERO_LIBRARIES
   cryptonote_core
   cryptonote_basic
   cryptonote_format_utils_basic
+  blockchain_db
   ringct
   ringct_basic
+  fcmp_pp
+  fcmp_pp_rust
   multisig
   hardforks
   checkpoints
-  blockchain_db
   common
   lmdb
   device
-  fcmp_pp
   cncrypto
   randomx
   epee
@@ -110,6 +111,8 @@ if (MONERO_BUILD_DIR)
     "/src/crypto/wallet"
     "/src/cryptonote_basic"
     "/src/lmdb"
+    "/src/fcmp_pp"
+    "/src/fcmp_pp/fcmp_pp_rust"
     "/src/ringct"
     "/src/rpc"
   )
@@ -203,6 +206,7 @@ else () # NOT MONERO_BUILD_DIR
 
   set(MONERO_BUILD_DIR "${monero_BINARY_DIR}")
   set(IMPORTED_MONERO_LIBRARIES "${MONERO_LIBRARIES}")
+  list(REMOVE_ITEM IMPORTED_MONERO_LIBRARIES "fcmp_pp_rust")
   set(monero_Boost_DIR "${Boost_DIR}")
   set(monero_pkgcfg_lib_libzmq_zmq "${pkgcfg_lib_libzmq_zmq}")
   if (SODIUM_LIBRARY)

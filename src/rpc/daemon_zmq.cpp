@@ -229,10 +229,6 @@ namespace cryptonote
   {
     wire::object(source, WIRE_FIELD(keys), WIRE_FIELD(script));
   }
-  static void read_bytes(wire::json_reader& source, txout_to_scripthash& self)
-  {
-    wire::object(source, WIRE_FIELD(hash));
-  }
   static void read_bytes(wire::json_reader& source, txout_to_tagged_key& self)
   {
     wire::object(source, WIRE_FIELD(key), WIRE_FIELD(view_tag));
@@ -248,8 +244,7 @@ namespace cryptonote
       WIRE_FIELD(amount),
       WIRE_OPTION("to_key", txout_to_key, variant),
       WIRE_OPTION("to_tagged_key", txout_to_tagged_key, variant),
-      WIRE_OPTION("to_script", txout_to_script, variant),
-      WIRE_OPTION("to_scripthash", txout_to_scripthash, variant)
+      WIRE_OPTION("to_script", txout_to_script, variant)
     );
   }
 

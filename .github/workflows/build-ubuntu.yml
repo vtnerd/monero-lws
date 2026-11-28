@@ -198,7 +198,7 @@ jobs:
       run: cmake -B ${{github.workspace}}/monero/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} ${{github.workspace}}/monero
 
     - name: Build Monero
-      run: cd ${{github.workspace}}/monero/build && make -j$(nproc) daemon lmdb_lib multisig 
+      run: cd ${{github.workspace}}/monero/build && make -j$(nproc) daemon lmdb_lib multisig fcmp_pp
   
     - name: Checkout LWS Source
       uses: actions/checkout@v6
