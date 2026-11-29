@@ -1,7 +1,7 @@
 # Initial base from https://github.com/sethforprivacy/monero-lws/blob/588c7f1965d3afbda8a65dc870645650e063e897/Dockerfile
 
 # Select ubuntu:22.04 for the build image base
-FROM ubuntu:22.04 as build
+FROM ubuntu:26.04 as build
 
 # Install all dependencies for a static build
 # Added DEBIAN_FRONTEND=noninteractive to workaround tzdata prompt on installation
@@ -17,6 +17,7 @@ RUN apt-get install --no-install-recommends -y \
     doxygen \
     git \
     libgnutls30 \
+    libjitterentropy3-dev \
     libldns-dev \
     liblzma-dev \
     libprotobuf-dev \
@@ -26,6 +27,7 @@ RUN apt-get install --no-install-recommends -y \
     libudev-dev \
     libunwind8-dev \
     libusb-1.0-0-dev \
+    libzstd-dev \
     pkg-config \
     wget \
     && apt-get clean \
