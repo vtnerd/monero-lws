@@ -294,9 +294,9 @@ target_link_libraries(monero::dependencies
     ${monero_HIDAPI_LIBRARY}
     ${monero_usb_LIBRARY}
     ${monero_LIBUDEV_LIBRARY}
+    ${monero_OPENSSL_LIBRARIES}
     ${monero_OPENSSL_SSL_LIBRARY}
     ${monero_OPENSSL_CRYPTO_LIBRARY}
-    ${monero_OPENSSL_LIBRARIES}
     ${SODIUM_LIBRARY}
     ${monero_UNBOUND_LIBRARIES}
     ${CMAKE_DL_LIBS}
