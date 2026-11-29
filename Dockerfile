@@ -41,11 +41,11 @@ ENV USE_SINGLE_BUILDDIR 1
 ENV BOOST_DEBUG         1
 
 # Build expat, a dependency for libunbound
-RUN set -ex && wget https://github.com/libexpat/libexpat/releases/download/R_2_9_0/expat-2.9.0.tar.bz2 && \
-    echo "775e8a68f81a748a401dc3168318d4a39484eb4f954726f21517c8f42c0ba984 expat-2.9.0.tar.bz2" | sha256sum -c && \
-    tar -xf expat-2.9.0.tar.bz2 && \
-    rm expat-2.9.0.tar.bz2 && \
-    cd expat-2.9.0 && \
+RUN set -ex && wget https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.bz2 && \
+    echo "e4fad0deffe151dbb4ba23226211a4c607765bebfbe02772db3644a928482777 expat-2.11.0.tar.bz2" | sha256sum -c && \
+    tar -xf expat-2.11.0.tar.bz2 && \
+    rm expat-2.11.0.tar.bz2 && \
+    cd expat-2.11.0 && \
     ./configure --enable-static --disable-shared --prefix=/usr && \
     make -j${NPROC:-$(nproc)} && \
     make -j${NPROC:-$(nproc)} install
