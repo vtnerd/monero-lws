@@ -142,6 +142,7 @@ if (MONERO_BUILD_DIR)
     LMDB_INCLUDE
     monero_SOURCE_DIR
     OPENSSL_INCLUDE_DIR
+    OPENSSL_LIBRARIES
     OPENSSL_CRYPTO_LIBRARY
     OPENSSL_SSL_LIBRARY
     pkgcfg_lib_libzmq_zmq
@@ -269,7 +270,9 @@ endif()
 
 if(STATIC AND NOT IOS)
   if(UNIX)
-    set(monero_OPENSSL_LIBRARIES "${monero_OPENSSL_LIBRARIES};${CMAKE_DL_LIBS};${CMAKE_THREAD_LIBS_INIT}")
+    find_library(ZSTD_LIBRARY zstd REQUIRED)
+    find_library(JITTER_LIBRARY jitterentropy REQUIRED)
+    set(monero_OPENSSL_LIBRARIES "${monero_OPENSSL_LIBRARIES};${ZTD_LIBRARY};${JITTER_LIBRARY};${CMAKE_DL_LIBS};${CMAKE_THREAD_LIBS_INIT}")
   endif()
 endif()
 
@@ -293,6 +296,7 @@ target_link_libraries(monero::dependencies
     ${monero_LIBUDEV_LIBRARY}
     ${monero_OPENSSL_SSL_LIBRARY}
     ${monero_OPENSSL_CRYPTO_LIBRARY}
+    ${monero_OPENSSL_LIBRARIES}
     ${SODIUM_LIBRARY}
     ${monero_UNBOUND_LIBRARIES}
     ${CMAKE_DL_LIBS}
