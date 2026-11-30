@@ -1079,7 +1079,6 @@ components:
         - index
         - global_index
         - tx_pub_key
-        - recipient
     rates:
       description: "Conversion rates into common/popular currencies"
       type: object
