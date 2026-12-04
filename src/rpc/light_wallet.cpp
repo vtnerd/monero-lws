@@ -39,6 +39,7 @@
 #include "db/storage.h"
 #include "db/string.h"
 #include "error.h"
+#include "lmdb/error.h"       // monero/src
 #include "lws_version.h"
 #include "mempool.h"
 #include "time_helper.h"       // monero/contrib/epee/include
@@ -525,6 +526,7 @@ namespace lws
     struct indexed_transaction : boost::range::index_value<const get_transaction&>
     {
       crypto::secret_key const* user_key;
+      std::uint64_t offset;
     };
 
     static void write_bytes(wire::json_writer& dest, const indexed_transaction& self)
@@ -557,8 +559,9 @@ namespace lws
       };
 
       wire::object(dest,
-        wire::field("id", std::uint64_t(self.index())),
+        wire::field("id", self.offset + std::uint64_t(self.index())),
         wire::field("hash", std::cref(self.value().info.link.tx_hash)),
+        wire::optional_field("block_hash", self.value().block_hash.get_ptr()),
         wire::optional_field("timestamp", mempool ? nullptr : &timestamp),
         wire::field("total_received", safe_uint64(self.value().info.spend_meta.amount)),
         wire::field("total_sent", safe_uint64(self.value().spent)),
@@ -848,13 +851,75 @@ namespace lws
     return resp;
   }
 
+  namespace
+  {
+    expect<boost::optional<crypto::hash>> get_stored_block_hash(db::storage_reader& reader, const db::block_id height)
+    {
+      const expect<crypto::hash> hash = reader.get_block_hash(height);
+      if (hash)
+        return boost::optional<crypto::hash>{*hash};
+      if (hash == lmdb::error(MDB_NOTFOUND))
+        return boost::optional<crypto::hash>{};
+      return hash.error();
+    }
+  }
+
+  expect<void> rpc::get_address_txs_response::trim_since(db::storage_reader& reader, const std::uint64_t since_tx_id_in, const crypto::hash& since_tx_block_hash)
+  {
+    since_tx_id = boost::none;
+
+    if (transactions.size() <= since_tx_id_in)
+      return success();
+
+    const db::block_id height = transactions[since_tx_id_in].info.link.height;
+    if (height == db::block_id::txpool)
+      return success();
+
+    const expect<boost::optional<crypto::hash>> stored = get_stored_block_hash(reader, height);
+    if (!stored)
+      return stored.error();
+
+    if (*stored && since_tx_block_hash != **stored)
+      return success();
+
+    transactions.erase(transactions.begin(), transactions.begin() + std::ptrdiff_t(since_tx_id_in + 1));
+    since_tx_id = since_tx_id_in;
+    return success();
+  }
+
+  expect<void> rpc::get_address_txs_response::load_block_hashes(db::storage_reader& reader)
+  {
+    boost::optional<crypto::hash> last_hash;
+    db::block_id last_height = db::block_id::txpool;
+
+    for (get_transaction& tx : transactions)
+    {
+      const db::block_id height = tx.info.link.height;
+      if (height == db::block_id::txpool)
+        continue;
+
+      if (height != last_height)
+      {
+        expect<boost::optional<crypto::hash>> hash = get_stored_block_hash(reader, height);
+        if (!hash)
+          return hash.error();
+        last_hash = std::move(*hash);
+        last_height = height;
+      }
+      tx.block_hash = last_hash;
+    }
+    return success();
+  }
+
   void rpc::write_bytes(wire::json_writer& dest, const get_address_txs_response& self)
   {
-    const auto with_key = [&self] (boost::range::index_value<const get_transaction&> tx)
+    const std::uint64_t offset = self.since_tx_id ? *self.since_tx_id + 1 : 0;
+    const auto with_key = [&self, offset] (boost::range::index_value<const get_transaction&> tx)
     {
-      return indexed_transaction{tx, self.user_key.get_ptr()};
+      return indexed_transaction{tx, self.user_key.get_ptr(), offset};
     };
     wire::object(dest,
+      wire::optional_field("since_tx_id", self.since_tx_id.get_ptr()),
       wire::field("total_received", safe_uint64(self.total_received)),
       WIRE_FIELD_COPY(scanned_height),
       WIRE_FIELD_COPY(scanned_block_height),
@@ -873,8 +938,12 @@ namespace lws
     wire::object(source,
       wire::field("address", std::ref(address)),
       wire::field("view_key", std::ref(unwrap(unwrap(self.creds.key)))),
-      WIRE_FIELD_DEFAULTED(receives, false)
+      WIRE_FIELD_DEFAULTED(receives, false),
+      WIRE_OPTIONAL_FIELD(since_tx_id),
+      WIRE_OPTIONAL_FIELD(since_tx_block_hash)
     );
+    if (self.since_tx_id && !self.since_tx_block_hash)
+      WIRE_DLOG_THROW(wire::error::schema::missing_key, "`since_tx_block_hash` is required when `since_tx_id` is present");
     convert_address(address, self.creds.address);
   }
 
