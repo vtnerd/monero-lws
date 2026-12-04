@@ -31,6 +31,7 @@
 #include "checkpoints/checkpoints.h" // monero/src
 #include "db/storage.test.h"
 #include "error.h"
+#include "lmdb/error.h" // monero/src
 
 namespace lws_test
 {
@@ -68,6 +69,16 @@ LWS_CASE("db::storage::sync_chain")
     lws::db::storage db = lws::db::test::get_fresh_db();
     const lws::db::block_info last_block =
       MONERO_UNWRAP(MONERO_UNWRAP(db.start_read()).get_last_block());
+
+    {
+      auto reader = MONERO_UNWRAP(db.start_read());
+      EXPECT(MONERO_UNWRAP(reader.get_block_hash(last_block.id)) == last_block.hash);
+
+      // only the genesis, last checkpoint, and later blocks are stored
+      const auto missing = reader.get_block_hash(lws::db::block_id(1));
+      EXPECT(!missing);
+      EXPECT(missing.error() == lmdb::error(MDB_NOTFOUND));
+    }
 
     const auto get_account = [&db, &account] () -> lws::db::account
     {

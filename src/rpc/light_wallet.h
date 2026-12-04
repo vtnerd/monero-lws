@@ -133,6 +133,7 @@ namespace rpc
     std::vector<db::output> receives;
     std::vector<transaction_spend> spends;
     std::uint64_t spent;
+    boost::optional<crypto::hash> block_hash;
   };
 
   struct get_address_txs_response
@@ -145,6 +146,10 @@ namespace rpc
     static std::vector<get_transaction> load(std::vector<db::output> outputs, std::vector<db::spend> spends);
     static expect<get_address_txs_response> load(db::storage_reader& reader, const db::account& acct, const mempool* pool, const bool all_outputs);
 
+    expect<void> trim_since(db::storage_reader& reader, std::uint64_t since_tx_id, const crypto::hash& since_tx_block_hash);
+    expect<void> load_block_hashes(db::storage_reader& reader);
+
+    boost::optional<std::uint64_t> since_tx_id;
     safe_uint64 total_received;
     std::uint64_t scanned_height;
     std::uint64_t scanned_block_height;
@@ -274,6 +279,8 @@ namespace rpc
     get_address_txs_request() = delete;
     account_credentials creds;
     bool receives;
+    boost::optional<std::uint64_t> since_tx_id;
+    boost::optional<crypto::hash> since_tx_block_hash;
   };
   void read_bytes(wire::json_reader&, get_address_txs_request&);
 

@@ -27,6 +27,7 @@
 
 #include "framework.test.h"
 
+#include <array>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/beast/websocket/error.hpp>
 #include <memory>
@@ -164,6 +165,55 @@ namespace
     EXPECT(expected == actual);
   }
 
+  struct txs_summary
+  {
+    std::optional<std::uint64_t> since_tx_id;
+    std::vector<std::pair<std::uint64_t, std::string>> txs;
+
+    bool operator==(const txs_summary& rhs) const
+    {
+      return since_tx_id == rhs.since_tx_id && txs == rhs.txs;
+    }
+  };
+
+  std::ostream& operator<<(std::ostream& out, const txs_summary& src)
+  {
+    out << "{since_tx_id=";
+    if (src.since_tx_id)
+      out << *src.since_tx_id;
+    else
+      out << "<none>";
+    out << ", txs=[";
+    for (const auto& tx : src.txs)
+      out << "(" << tx.first << ", \"" << tx.second << "\")";
+    return out << "]}";
+  }
+
+  txs_summary summarize_txs(lest::env& lest_env, const std::string& json)
+  {
+    const lest::ctx ctx{lest_env, "summarize_txs"};
+
+    rapidjson::Document doc;
+    doc.Parse(json.c_str());
+    EXPECT(!doc.HasParseError());
+    EXPECT(doc.IsObject());
+
+    txs_summary out{};
+    if (doc.HasMember("since_tx_id"))
+      out.since_tx_id = doc["since_tx_id"].GetUint64();
+
+    if (doc.HasMember("transactions"))
+    {
+      const auto& txs = doc["transactions"];
+      for (rapidjson::SizeType i = 0; i < txs.Size(); ++i)
+      {
+        const std::string block_hash = txs[i].HasMember("block_hash") ? txs[i]["block_hash"].GetString() : "";
+        out.txs.emplace_back(txs[i]["id"].GetUint64(), block_hash);
+      }
+    }
+    return out;
+  }
+
   std::string get_prefix(const std::string& raw)
   {
     char const* const sep = std::strchr(raw.c_str(), u8':');
@@ -226,7 +276,7 @@ LWS_CASE("rest_server")
 
 
     enet::http::http_simple_client client{};
-    client.set_server("127.0.0.1", "10000", boost::none);
+    client.set_server("127.0.0.1", "10000", {});
     EXPECT(client.connect(std::chrono::milliseconds{500})); 
 
     std::string message =
@@ -1047,6 +1097,99 @@ LWS_CASE("rest_server")
       verify_json(lest_env, "/get_address_txs receives", response, expected);
     }
 
+    SECTION("get_address_txs since_tx_id")
+    {
+      const std::vector<crypto::hash> hashes{
+        last_block.hash,
+        crypto::rand<crypto::hash>(),
+        crypto::rand<crypto::hash>(),
+        crypto::rand<crypto::hash>(),
+        crypto::rand<crypto::hash>(),
+        crypto::rand<crypto::hash>()
+      };
+      const auto hex = [] (const crypto::hash& src) { return epee::to_hex::string(epee::as_byte_span(src)); };
+      const auto checkpoint = std::uint64_t(last_block.id);
+
+      const std::array<lws::db::transaction_link, 5> links{{
+        {lws::db::block_id(4000), crypto::rand<crypto::hash>()},
+        {lws::db::block_id(checkpoint - 1), crypto::rand<crypto::hash>()},
+        {lws::db::block_id(checkpoint), crypto::rand<crypto::hash>()},
+        {lws::db::block_id(checkpoint + 2), crypto::rand<crypto::hash>()},
+        {lws::db::block_id(checkpoint + 4), crypto::rand<crypto::hash>()}
+      }};
+
+      lws::account real_account{account, {}, {}};
+      std::uint64_t index = 0;
+      for (const auto& link : links)
+      {
+        real_account.add_out(
+          lws::db::output{
+            link,
+            lws::db::output::spend_meta_{
+              lws::db::output_id{0, 50 + index}, std::uint64_t(1000 * (index + 1)), std::uint32_t(15), std::uint32_t(0), crypto::rand<crypto::public_key>()
+            },
+            std::uint64_t(7000),
+            std::uint64_t(0),
+            crypto::rand<crypto::hash>(),
+            crypto::rand<crypto::public_key>(),
+            rct::key{},
+            {0, 0, 0, 0, 0, 0, 0},
+            lws::db::pack(lws::db::extra(0), 0),
+            {},
+            std::uint64_t(100),
+            lws::db::address_index{}
+          }
+        );
+        ++index;
+      }
+      EXPECT(db.update(last_block.id, epee::to_span(hashes), {std::addressof(real_account), 1}, {}));
+
+      const std::string credentials = "\"address\":\"" + address + "\",\"view_key\":\"" + viewkey + "\"";
+      const auto get_txs = [&] (const std::string& since)
+      {
+        return summarize_txs(lest_env, invoke(client, "/get_address_txs", "{" + credentials + since + "}"));
+      };
+      const auto since = [&] (const std::uint64_t id, const crypto::hash& block_hash)
+      {
+        return ",\"since_tx_id\":" + std::to_string(id) + ",\"since_tx_block_hash\":\"" + hex(block_hash) + "\"";
+      };
+
+      // hashes are stored from the last checkpoint on
+      const txs_summary everything{
+        std::nullopt, {{0, ""}, {1, ""}, {2, hex(hashes[0])}, {3, hex(hashes[2])}, {4, hex(hashes[4])}}
+      };
+      EXPECT(get_txs("") == everything);
+
+      EXPECT(get_txs(since(3, hashes[2])) == (txs_summary{3, {{4, hex(hashes[4])}}}));
+      EXPECT(get_txs(since(4, hashes[4])) == (txs_summary{4, {}}));
+      EXPECT(get_txs(since(2, hashes[0])) == (txs_summary{2, {{3, hex(hashes[2])}, {4, hex(hashes[4])}}}));
+
+      // hash not checked before the last checkpoint
+      EXPECT(get_txs(since(0, crypto::rand<crypto::hash>())) == (txs_summary{0, {{1, ""}, {2, hex(hashes[0])}, {3, hex(hashes[2])}, {4, hex(hashes[4])}}}));
+      EXPECT(get_txs(since(1, crypto::rand<crypto::hash>())) == (txs_summary{1, {{2, hex(hashes[0])}, {3, hex(hashes[2])}, {4, hex(hashes[4])}}}));
+
+      // reorg
+      EXPECT(get_txs(since(2, crypto::rand<crypto::hash>())) == everything);
+      EXPECT(get_txs(since(3, hashes[4])) == everything);
+      EXPECT(get_txs(since(3, crypto::rand<crypto::hash>())) == everything);
+
+      EXPECT(get_txs(",\"since_tx_block_hash\":\"" + hex(hashes[2]) + "\"") == everything);
+
+      // client is ahead of server
+      EXPECT(get_txs(since(5, hashes[4])) == everything);
+      EXPECT(get_txs(since(1000, hashes[4])) == everything);
+
+      // hash required with `since_tx_id`
+      for (const std::uint64_t id : {0u, 3u, 1000u})
+      {
+        const auto missing_hash = invoke_base(client, "/get_address_txs", "{" + credentials + ",\"since_tx_id\":" + std::to_string(id) + "}");
+        EXPECT(missing_hash.second == 500);
+      }
+
+      const auto bad_hash = invoke_base(client, "/get_address_txs", "{" + credentials + ",\"since_tx_id\":3,\"since_tx_block_hash\":\"zz\"}");
+      EXPECT(bad_hash.second != 200);
+    }
+
     SECTION("mempool subaddress")
     {
       const auto pool = std::make_shared<lws::mempool>();
@@ -1095,6 +1238,94 @@ LWS_CASE("rest_server")
       EXPECT(doc["transactions"][0u]["mempool"] == true);
       EXPECT(doc["transactions"][0u]["total_received"] == "10000");
       EXPECT(get_account().lookahead == account.lookahead);
+    }
+
+    SECTION("mempool and since_tx_id")
+    {
+      const auto pool = std::make_shared<lws::mempool>();
+
+      EXPECT(client.disconnect());
+      init_server(pool);
+      EXPECT(client.connect(std::chrono::milliseconds{500}));
+
+      const std::vector<crypto::hash> hashes{
+        last_block.hash,
+        crypto::rand<crypto::hash>(),
+        crypto::rand<crypto::hash>(),
+        crypto::rand<crypto::hash>(),
+        crypto::rand<crypto::hash>(),
+        crypto::rand<crypto::hash>()
+      };
+      const auto hex = [] (const crypto::hash& src) { return epee::to_hex::string(epee::as_byte_span(src)); };
+
+      lws::account real_account{account, {}, {}};
+      real_account.add_out(
+        lws::db::output{
+          lws::db::transaction_link{lws::db::block_id(std::uint64_t(last_block.id) + 2), crypto::rand<crypto::hash>()},
+          lws::db::output::spend_meta_{
+            lws::db::output_id{0, 50}, std::uint64_t(1000), std::uint32_t(15), std::uint32_t(0), crypto::rand<crypto::public_key>()
+          },
+          std::uint64_t(7000),
+          std::uint64_t(0),
+          crypto::rand<crypto::hash>(),
+          crypto::rand<crypto::public_key>(),
+          rct::key{},
+          {0, 0, 0, 0, 0, 0, 0},
+          lws::db::pack(lws::db::extra(0), 0),
+          {},
+          std::uint64_t(100),
+          lws::db::address_index{}
+        }
+      );
+      EXPECT(db.update(last_block.id, epee::to_span(hashes), {std::addressof(real_account), 1}, {}));
+
+      {
+        const std::vector<lws::db::subaddress_dict> indexes{
+          lws::db::subaddress_dict{
+            lws::db::major_index::primary,
+            lws::db::index_ranges{
+              {lws::db::index_range{lws::db::minor_index(1), lws::db::minor_index(2)}}
+            }
+          }
+        };
+        EXPECT(db.upsert_subaddresses(account.id, account_address, view, indexes, 2));
+      }
+
+      hw::core::device_default hw{};
+      std::vector<cryptonote::tx_destination_entry> destinations;
+      destinations.emplace_back();
+      destinations.back().amount = 8000;
+      destinations.back().addr = base.m_account_address;
+      destinations.emplace_back();
+      destinations.back().amount = 2000;
+      destinations.back().addr = hw.get_subaddress(base, cryptonote::subaddress_index{0, 1});
+      destinations.back().is_subaddress = true;
+      const auto tx = lws_test::make_tx(lest_env, base, destinations, 20, true);
+
+      pool->reset_txs(
+        lws::mempool::pool_table{
+          {get_transaction_hash(tx.tx), std::make_shared<lws::mempool::pool_entry>(cryptonote::transaction{tx.tx}, now)}
+        }
+      );
+
+      const std::string credentials = "\"address\":\"" + address + "\",\"view_key\":\"" + viewkey + "\"";
+      const auto get_txs = [&] (const std::string& since)
+      {
+        return summarize_txs(lest_env, invoke(client, "/get_address_txs", "{" + credentials + since + "}"));
+      };
+      const auto since = [&] (const std::uint64_t id, const crypto::hash& block_hash)
+      {
+        return ",\"since_tx_id\":" + std::to_string(id) + ",\"since_tx_block_hash\":\"" + hex(block_hash) + "\"";
+      };
+
+      // mempool txes are after the confirmed ones, and have no `block_hash`
+      const txs_summary everything{std::nullopt, {{0, hex(hashes[2])}, {1, ""}}};
+      EXPECT(get_txs("") == everything);
+
+      EXPECT(get_txs(since(0, hashes[2])) == (txs_summary{0, {{1, ""}}}));
+
+      // mempool tx cannot be a reference
+      EXPECT(get_txs(since(1, hashes[2])) == everything);
     }
 
     SECTION("provision_subaddrs")

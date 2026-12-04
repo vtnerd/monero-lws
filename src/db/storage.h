@@ -107,7 +107,7 @@ namespace db
     //! \return Last known pow block.
     expect<block_pow> get_last_pow_block() noexcept;
 
-    //! \return "Our" block hash at `height`.
+    //! \return "Our" block hash at `height`, or `lmdb::error(MDB_NOT_FOUND)`.
     expect<crypto::hash> get_block_hash(const block_id height) noexcept;
 
     //! \return List for `GetHashesFast` to sync blockchain with daemon.
