@@ -102,7 +102,7 @@ RUN set -ex \
 
 # Begin final image build
 # Select Ubuntu 20.04LTS for the image base
-FROM ubuntu:22.04
+FROM ubuntu:26.04
 
 # Add user and setup directories for monero-lws
 RUN useradd -ms /bin/bash monero-lws \
