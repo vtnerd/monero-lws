@@ -564,7 +564,14 @@ namespace lws
 
         data.passed_login = true;
         auto resp = response::load(user->second, user->first, data.global->mempool.get(), req.receives);
-        if (resp && req.receives)
+        if (!resp)
+          return resp.error();
+
+        if (req.since_tx_id)
+          MONERO_CHECK(resp->trim_since(user->second, *req.since_tx_id, req.since_tx_block_hash.value()));
+        MONERO_CHECK(resp->load_block_hashes(user->second));
+
+        if (req.receives)
           resp->user_key = req.creds.key;
         return resp;
       }

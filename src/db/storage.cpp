@@ -460,11 +460,13 @@ namespace db
     }
 
     //! \return Current block hash at `id` using `cur`.
-    expect<crypto::hash> do_get_block_hash(MDB_cursor& cur, block_id id) noexcept
+    expect<crypto::hash> do_get_block_hash(MDB_cursor& cur, block_id id, const int skip = 0) noexcept
     {
       MDB_val key = lmdb::to_val(blocks_version);
       MDB_val value = lmdb::to_val(id);
-      MLWS_LMDB_CHECK(mdb_cursor_get(&cur, &key, &value, MDB_GET_BOTH));
+      const int err = mdb_cursor_get(&cur, &key, &value, MDB_GET_BOTH);
+      if (err)
+        return log_lmdb_error(err, __LINE__, __FILE__, skip);
       return blocks.get_value<MONERO_FIELD(block_info, hash)>(value);
     }
 
@@ -819,7 +821,7 @@ namespace db
     MONERO_CHECK(check_cursor(*txn, db->tables.blocks, curs.blocks_cur));
     assert(curs.blocks_cur != nullptr);
 
-    return do_get_block_hash(*curs.blocks_cur, height);
+    return do_get_block_hash(*curs.blocks_cur, height, MDB_NOTFOUND);
   }
 
   expect<std::list<crypto::hash>> storage_reader::get_chain_sync()

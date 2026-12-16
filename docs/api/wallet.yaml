@@ -1216,7 +1216,8 @@ components:
           #description: "Tx unlock time field"
           $ref: '#/components/schemas/uint64'
         block_hash:
-          $ref: '#/components/schemas/binary32'
+          allOf:
+            - $ref: '#/components/schemas/binary32'
         height:
           description: Block height
           allOf:
