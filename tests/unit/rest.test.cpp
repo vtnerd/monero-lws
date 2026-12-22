@@ -226,7 +226,7 @@ LWS_CASE("rest_server")
 
 
     enet::http::http_simple_client client{};
-    client.set_server("127.0.0.1", "10000", boost::none);
+    client.set_server("127.0.0.1", "10000", std::nullopt);
     EXPECT(client.connect(std::chrono::milliseconds{500})); 
 
     std::string message =
