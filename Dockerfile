@@ -55,11 +55,11 @@ RUN set -ex && wget https://github.com/libexpat/libexpat/releases/download/R_2_1
 
 # Build libunbound for static builds
 WORKDIR /tmp
-RUN set -ex && wget https://www.nlnetlabs.nl/downloads/unbound/unbound-1.26.2.tar.gz && \
-    echo "d8ee7aa6bbb3ff1be7d9e57637d0d0ec2f18273a8efff1a0afe2c665858b96f7 unbound-1.26.2.tar.gz" | sha256sum -c && \
-    tar -xzf unbound-1.26.2.tar.gz && \
-    rm unbound-1.26.2.tar.gz && \
-    cd unbound-1.26.2 && \
+RUN set -ex && wget https://www.nlnetlabs.nl/downloads/unbound/unbound-1.26.3.tar.gz && \
+    echo "9a5d920d9bfbfda561a9e14fad286f3d76906d037c5a152c75c895539da5df04 unbound-1.26.3.tar.gz" | sha256sum -c && \
+    tar -xzf unbound-1.26.3.tar.gz && \
+    rm unbound-1.26.3.tar.gz && \
+    cd unbound-1.26.3 && \
     ./configure --disable-shared --enable-static --without-pyunbound --with-libexpat=/usr --with-ssl=/usr --with-libevent=no --without-pythonmodule --disable-flto --with-pthreads --with-libunbound-only --with-pic && \
     make -j${NPROC:-$(nproc)} && \
     make -j${NPROC:-$(nproc)} install
@@ -77,11 +77,11 @@ RUN set -ex && wget https://github.com/zeromq/libzmq/releases/download/v4.3.5/ze
 
 # Build boost for latest security updates
 WORKDIR /tmp
-RUN set -ex && wget https://archives.boost.io/release/1.92.0/source/boost_1_92_0.tar.bz2 && \
-    echo "5c1d40cb8e19adbf740a4ec2da35b3e58f3f5804b1dce44deb53df72193cbc6c boost_1_92_0.tar.bz2" | sha256sum -c && \
-    tar -xf boost_1_92_0.tar.bz2 && \
-    rm boost_1_92_0.tar.bz2 && \
-    cd boost_1_92_0 && \
+RUN set -ex && wget https://archives.boost.io/release/1.92.0/source/boost_1_93_0.tar.bz2 && \
+    echo "f398a9271c363c7a6bb51f57734db9226dd8a89be2bad6792ba906c9e5b0febb boost_1_93_0.tar.bz2" | sha256sum -c && \
+    tar -xf boost_1_93_0.tar.bz2 && \
+    rm boost_1_93_0.tar.bz2 && \
+    cd boost_1_93_0 && \
     ./bootstrap.sh && \
     ./b2 -j${NPROC:-$(nproc)} runtime-link=static link=static threading=multi variant=release \
       --with-chrono --with-context --with-coroutine --with-date_time --with-filesystem --with-locale \
